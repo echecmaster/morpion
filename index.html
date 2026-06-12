@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Morpion Gestuel - 2 Joueurs</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #0b0c10;
+            height: 100vh;
+            width: 100vw;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: white;
+            overflow: hidden;
+            position: relative;
+        }
+
+        #game-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 50;
+        }
+
+        .camera-container {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            width: 180px;
+            height: 135px;
+            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.5);
+            border-radius: 12px;
+            overflow: hidden;
+            border: 2px solid rgba(255, 255, 255, 0.1);
+            z-index: 1000;
+            opacity: 0.5;
+        }
+        #webcam, #output_canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            transform: scaleX(-1);
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        #user-guide {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(10px);
+            padding: 15px 20px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            z-index: 1000;
+            max-width: 360px;
+            font-size: 0.9rem;
+        }
+        .guide-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        .color-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 10px;
+        }
+        .dot-p1 { background-color: #3399ff; box-shadow: 0 0 8px #3399ff; }
+        .dot-p2 { background-color: #ff3366; box-shadow: 0 0 8px #ff3366; }
+
+        #game-status {
+            position: fixed;
+            top: 40px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 2rem;
+            font-weight: bold;
+            z-index: 1000;
+            text-align: center;
+        }
+
+        .cursor {
+            position: fixed;
+            width: 25px;
+            height: 25px;
+            border: 2px solid white;
+            border-radius: 50%;
+            pointer-events: none;
+            z-index: 2147483647;
+            transform: translate(-50%, -50%);
+            will-change: left, top;
+            opacity: 0;
+            transition: transform 0.1s ease, background-color 0.1s;
+        }
+        .cursor.active { opacity: 1; }
+        
+        #cursor-p1 {
+            background-color: #3399ff;
+            box-shadow: 0 0 15px #3399ff;
+        }
+        #cursor-p1.clicking {
+            transform: translate(-50%, -50%) scale(0.7);
+            background-color: #0066cc;
+        }
+
+        #cursor-p2 {
+            background-color: #ff3366;
+            box-shadow: 0 0 15px #ff3366;
+        }
+        #cursor-p2.clicking {
+            transform: translate(-50%, -50%) scale(0.7);
+            background-color: #cc0033;
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 1.2rem;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 25px 40px;
+            border-radius: 30px;
+            z-index: 1001;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loading">
+        Initialisation du tracking double main...<br>
+        <span style="font-size: 0.9rem; color: #aaa;">Veuillez autoriser l'accès à la caméra et lever vos mains.</span>
+    </div>
+
+    <div id="user-guide">
+        <div class="guide-item">
+            <div class="color-dot dot-p1"></div>
+            <span><strong>Joueur 1 (Gauche) :</strong> Curseur Bleu. Pincez pour interagir.</span>
+        </div>
+        <div class="guide-item">
+            <div class="color-dot dot-p2"></div>
+            <span><strong>Joueur 2 (Droite) :</strong> Curseur Rouge. Pincez pour interagir.</span>
+        </div>
+    </div>
+
+    <div id="game-status">Sélection des symboles</div>
+
+    <div class="camera-container">
+        <video id="webcam" style="display:none;" autoplay playsinline></video>
+        <canvas id="output_canvas"></canvas>
+    </div>
+
+    <canvas id="game-canvas"></canvas>
+
+    <div id="cursor-p1" class="cursor"></div>
+    <div id="cursor-p2" class="cursor"></div>
+
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const cameraCanvas = document.getElementById('output_canvas');
+        const cameraCtx = cameraCanvas.getContext('2d');
+        const loadingDiv = document.getElementById('loading');
+        const statusDiv = document.getElementById('game-status');
+        const canvas = document.getElementById('game-canvas');
+        const ctx = canvas.getContext('2d');
+
+        const cursorP1El = document.getElementById('cursor-p1');
+        const cursorP2El = document.getElementById('cursor-p2');
+
+        const players = {
+            p1: { x: window.innerWidth * 0.3, y: window.innerHeight / 2, targetX: window.innerWidth * 0.3, targetY: window.innerHeight / 2, active: false, clicking: false, lastClick: false, symbol: null },
+            p2: { x: window.innerWidth * 0.7, y: window.innerHeight / 2, targetX: window.innerWidth * 0.7, targetY: window.innerHeight / 2, active: false, clicking: false, lastClick: false, symbol: null }
+        };
+
+        let gameState = 'SELECTION'; 
+        let board = Array(9).fill(null); 
+        let turn = 'p1'; 
+        let gridLayout = { x: 0, y: 0, size: 0, cellSize: 0 };
+        let btnP1Cross, btnP1Circle; 
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            
+            gridLayout.size = Math.min(canvas.width, canvas.height) * 0.5;
+            gridLayout.cellSize = gridLayout.size / 3;
+            gridLayout.x = (canvas.width - gridLayout.size) / 2;
+            gridLayout.y = (canvas.height - gridLayout.size) / 1.8;
+
+            const btnW = 160, btnH = 80;
+            btnP1Cross = { x: canvas.width * 0.25 - btnW/2, y: canvas.height * 0.5, w: btnW, h: btnH };
+            btnP1Circle = { x: canvas.width * 0.25 - btnW/2, y: canvas.height * 0.65, w: btnW, h: btnH };
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        function checkWin() {
+            const lines = [
+                [0, 1, 2], [3, 4, 5], [6, 7, 8], 
+                [0, 3, 6], [1, 4, 7], [2, 5, 8], 
+                [0, 4, 8], [2, 4, 6]             
+            ];
+            for (let line of lines) {
+                if (board[line[0]] && board[line[0]] === board[line[1]] && board[line[0]] === board[line[2]]) {
+                    return board[line[0]]; 
+                }
+            }
+            if (board.every(cell => cell !== null)) return 'DRAW';
+            return null;
+        }
+
+        function drawSymbol(symbol, cx, cy, size) {
+            ctx.lineWidth = 10;
+            ctx.lineCap = "round";
+            if (symbol === 'X') {
+                ctx.strokeStyle = '#ffeb00';
+                ctx.beginPath();
+                ctx.moveTo(cx - size/2, cy - size/2); ctx.lineTo(cx + size/2, cy + size/2);
+                ctx.moveTo(cx + size/2, cy - size/2); ctx.lineTo(cx - size/2, cy + size/2);
+                ctx.stroke();
+            } else if (symbol === 'O') {
+                ctx.strokeStyle = '#00ffcc';
+                ctx.beginPath();
+                ctx.arc(cx, cy, size/2, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+        }
+
+        function drawButton(btn, text, isHovered, color) {
+            ctx.fillStyle = isHovered ? color : 'rgba(255,255,255,0.1)';
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.roundRect(btn.x, btn.y, btn.w, btn.h, 12);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = isHovered ? '#0b0c10' : 'white';
+            ctx.font = 'bold 1.2rem sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(text, btn.x + btn.w/2, btn.y + btn.h/2);
+        }
+
+        function updateGame() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            for (let key in players) {
+                let p = players[key];
+                p.x += (p.targetX - p.x) * 0.25;
+                p.y += (p.targetY - p.y) * 0.25;
+            }
+
+            if (players.p1.active) { cursorP1El.classList.add('active'); cursorP1El.style.left = `${players.p1.x}px`; cursorP1El.style.top = `${players.p1.y}px`; } else { cursorP1El.classList.remove('active'); }
+            if (players.p2.active) { cursorP2El.classList.add('active'); cursorP2El.style.left = `${players.p2.x}px`; cursorP2El.style.top = `${players.p2.y}px`; } else { cursorP2El.classList.remove('active'); }
+            
+            if (players.p1.clicking) cursorP1El.classList.add('clicking'); else cursorP1El.classList.remove('clicking');
+            if (players.p2.clicking) cursorP2El.classList.add('clicking'); else cursorP2El.classList.remove('clicking');
+
+            if (gameState === 'SELECTION') {
+                statusDiv.innerText = "Joueur 1 : Sélectionnez votre symbole";
+                statusDiv.style.color = "#3399ff";
+
+                let p1 = players.p1;
+                let hoverCross = (p1.x > btnP1Cross.x && p1.x < btnP1Cross.x + btnP1Cross.w && p1.y > btnP1Cross.y && p1.y < btnP1Cross.y + btnP1Cross.h);
+                let hoverCircle = (p1.x > btnP1Circle.x && p1.x < btnP1Circle.x + btnP1Circle.w && p1.y > btnP1Circle.y && p1.y < btnP1Circle.y + btnP1Circle.h);
+
+                drawButton(btnP1Cross, "Croix (X)", hoverCross, '#ffeb00');
+                drawButton(btnP1Circle, "Rond (O)", hoverCircle, '#00ffcc');
+
+                if (p1.clicking && !p1.lastClick) {
+                    if (hoverCross) {
+                        players.p1.symbol = 'X'; players.p2.symbol = 'O';
+                        gameState = 'PLAYING';
+                    } else if (hoverCircle) {
+                        players.p1.symbol = 'O'; players.p2.symbol = 'X';
+                        gameState = 'PLAYING';
+                    }
+                }
+            } 
+            
+            else if (gameState === 'PLAYING') {
+                statusDiv.innerText = turn === 'p1' ? "Au tour de : JOUEUR 1 (Bleu)" : "Au tour de : JOUEUR 2 (Rouge)";
+                statusDiv.style.color = turn === 'p1' ? '#3399ff' : '#ff3366';
+
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+                ctx.lineWidth = 6;
+                ctx.beginPath();
+                for (let i = 1; i < 3; i++) {
+                    ctx.moveTo(gridLayout.x + i * gridLayout.cellSize, gridLayout.y);
+                    ctx.lineTo(gridLayout.x + i * gridLayout.cellSize, gridLayout.y + gridLayout.size);
+                    ctx.moveTo(gridLayout.x, gridLayout.y + i * gridLayout.cellSize);
+                    ctx.lineTo(gridLayout.x + gridLayout.size, gridLayout.y + i * gridLayout.cellSize);
+                }
+                ctx.stroke();
+
+                let activeP = players[turn];
+                if (activeP.clicking && !activeP.lastClick) {
+                    if (activeP.x > gridLayout.x && activeP.x < gridLayout.x + gridLayout.size && activeP.y > gridLayout.y && activeP.y < gridLayout.y + gridLayout.size) {
+                        let col = Math.floor((activeP.x - gridLayout.x) / gridLayout.cellSize);
+                        let row = Math.floor((activeP.y - gridLayout.y) / gridLayout.cellSize);
+                        let index = row * 3 + col;
+
+                        if (board[index] === null) {
+                            board[index] = turn;
+                            let winner = checkWin();
+                            if (winner) {
+                                gameState = 'GAME_OVER';
+                            } else {
+                                turn = turn === 'p1' ? 'p2' : 'p1';
+                            }
+                        }
+                    }
+                }
+
+                for (let i = 0; i < 9; i++) {
+                    if (board[i]) {
+                        let col = i % 3;
+                        let row = Math.floor(i / 3);
+                        let cx = gridLayout.x + col * gridLayout.cellSize + gridLayout.cellSize / 2;
+                        let cy = gridLayout.y + row * gridLayout.cellSize + gridLayout.cellSize / 2;
+                        drawSymbol(players[board[i]].symbol, cx, cy, gridLayout.cellSize * 0.6);
+                    }
+                }
+            } 
+            
+            else if (gameState === 'GAME_OVER') {
+                let winner = checkWin();
+                if (winner === 'DRAW') {
+                    statusDiv.innerText = "Match nul !\n(Pincez pour rejouer)";
+                    statusDiv.style.color = "white";
+                } else {
+                    statusDiv.innerText = winner === 'p1' ? "Victoire du JOUEUR 1 ! 🎉\n(Pincez pour rejouer)" : "Victoire du JOUEUR 2 ! 🎉\n(Pincez pour rejouer)";
+                    statusDiv.style.color = winner === 'p1' ? '#3399ff' : '#ff3366';
+                }
+
+                if ((players.p1.clicking && !players.p1.lastClick) || (players.p2.clicking && !players.p2.lastClick)) {
+                    board.fill(null);
+                    gameState = 'SELECTION';
+                    turn = 'p1';
+                }
+            }
+
+            players.p1.lastClick = players.p1.clicking;
+            players.p2.lastClick = players.p2.clicking;
+
+            requestAnimationFrame(updateGame);
+        }
+
+        updateGame();
+
+        // --- RETOUR MEDIAPIPE OPTIMISÉ (Inspiré de Puissance 4) ---
+        function onHandResults(results) {
+            if (loadingDiv) {
+                loadingDiv.style.opacity = '0';
+                setTimeout(() => loadingDiv.remove(), 300);
+            }
+
+            cameraCtx.clearRect(0, 0, cameraCanvas.width, cameraCanvas.height);
+            cameraCtx.drawImage(results.image, 0, 0, cameraCanvas.width, cameraCanvas.height);
+
+            // Remise à zéro par défaut
+            players.p1.active = false;
+            players.p2.active = false;
+            players.p1.clicking = false;
+            players.p2.clicking = false;
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                let tempHands = [];
+
+                // Étape 1 : Récupérer et calculer les coordonnées écran pour toutes les mains visibles
+                for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                    const landmarks = results.multiHandLandmarks[i];
+                    const indexTip = landmarks[8];
+                    const thumbTip = landmarks[4];
+                    
+                    const rawX = 1 - indexTip.x; // Inversion miroir
+                    const rawY = indexTip.y;
+
+                    // Fenêtre de sensibilité (Bounding Box) extraite de Puissance 4
+                    const minX = 0.22; 
+                    const maxX = 0.78;
+                    const minY = 0.25;
+                    const maxY = 0.70;
+
+                    let screenX = ((rawX - minX) / (maxX - minX)) * window.innerWidth;
+                    let screenY = ((rawY - minY) / (maxY - minY)) * window.innerHeight;
+
+                    const margin = 15;
+                    const targetX = Math.max(margin, Math.min(screenX, window.innerWidth - margin));
+                    const targetY = Math.max(margin, Math.min(screenY, window.innerHeight - margin));
+
+                    // Analyse précise du pincement (Seuil à 0.050 comme dans Puissance 4)
+                    const pinchDistance = Math.hypot(thumbTip.x - indexTip.x, thumbTip.y - indexTip.y);
+                    const isPinching = pinchDistance < 0.050;
+
+                    tempHands.push({
+                        landmarks: landmarks,
+                        targetX: targetX,
+                        targetY: targetY,
+                        clicking: isPinching,
+                        screenX: screenX // Conservé pour le tri horizontal
+                    });
+                }
+
+                // Étape 2 : Tri Spatial (de gauche à droite)
+                // Élimine définitivement le bug d'inversion des curseurs !
+                tempHands.sort((a, b) => a.screenX - b.screenX);
+
+                // Étape 3 : Affectation stable aux joueurs (Index 0 = Gauche = P1 | Index 1 = Droite = P2)
+                for (let i = 0; i < Math.min(tempHands.length, 2); i++) {
+                    let pKey = (i === 0) ? 'p1' : 'p2';
+                    let pColor = (i === 0) ? "#3399ff" : "#ff3366";
+                    let handData = tempHands[i];
+
+                    players[pKey].active = true;
+                    players[pKey].targetX = handData.targetX;
+                    players[pKey].targetY = handData.targetY;
+                    players[pKey].clicking = handData.clicking;
+
+                    // Tracé du squelette complet (21 points anatomiques)
+                    cameraCtx.strokeStyle = pColor;
+                    cameraCtx.lineWidth = 3;
+                    const connections = [
+                        [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
+                        [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], 
+                        [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]
+                    ];
+                    for (const c of connections) {
+                        const pt1 = handData.landmarks[c[0]]; 
+                        const pt2 = handData.landmarks[c[1]];
+                        cameraCtx.beginPath();
+                        cameraCtx.moveTo(pt1.x * cameraCanvas.width, pt1.y * cameraCanvas.height);
+                        cameraCtx.lineTo(pt2.x * cameraCanvas.width, pt2.y * cameraCanvas.height);
+                        cameraCtx.stroke();
+                    }
+                }
+            }
+        }
+
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        // Seuils rehaussés à 0.65 (comme Puissance 4) pour stabiliser le signal
+        hands.setOptions({
+            maxNumHands: 2, 
+            modelComplexity: 1,
+            minDetectionConfidence: 0.65,
+            minTrackingConfidence: 0.65
+        });
+        hands.onResults(onHandResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640,
+            height: 480
+        });
+        camera.start().catch(err => {
+            console.error(err);
+            loadingDiv.innerText = "Erreur : Webcam inaccessible.";
+            loadingDiv.style.color = "#ff4444";
+        });
+    </script>
+</body>
+</html>
